@@ -65,6 +65,11 @@ export function* imageChunkMessages(id, bytes, chunkBytes = IMAGE_CHUNK_BYTES) {
   yield* chunkMessages({ t: 'image.chunk', id }, bytes, chunkBytes);
 }
 
+/// D68: the `image.paste` messages of an image pasted as an image, in order.
+export function* imagePasteMessages(id, bytes, chunkBytes = IMAGE_CHUNK_BYTES) {
+  yield* chunkMessages({ t: 'image.paste', id }, bytes, chunkBytes);
+}
+
 /// The `file.chunk` messages of any file (D42), in order; the first one carries the file name
 /// (the Mac sanitizes it). Only its last 200 code points are sent, so the header stays small and
 /// the extension is kept. `source` is a Blob (read one chunk at a time, so a 2 GB file is never

@@ -208,3 +208,25 @@ test('hide() blurs the field and restores the normal bar (D54)', () => {
   assert.ok(!bar.classList.contains('typing'));
   assert.equal(field.style.height, '');
 });
+
+// D68: an image pasted into the field goes to the Mac as an image, text pastes as before.
+test('an image pasted into the field is sent as an image; a text paste stays in the field', () => {
+  const field = new FakeTextarea();
+  const bar = { classList: new FakeClassList() };
+  const sent = [];
+  const pasted = [];
+  new TextInput({
+    field, bar, dock: { style: {}, classList: new FakeClassList() }, modifiers: new ModifierState(),
+    send: (m) => { sent.push(m); return true; }, onPasteImage: (f) => pasted.push(f),
+  });
+  const png = { type: 'image/png', size: 10 };
+  const imageData = { items: [{ kind: 'file', type: 'image/png', getAsFile: () => png }], files: [png], getData: () => '' };
+  const e1 = field.dispatch('paste', { clipboardData: imageData });
+  assert.equal(e1.defaultPrevented, true);
+  assert.deepEqual(pasted, [png]);
+  const textData = { items: [{ kind: 'string', type: 'text/plain' }], files: [], getData: () => 'hello' };
+  const e2 = field.dispatch('paste', { clipboardData: textData });
+  assert.equal(e2.defaultPrevented, false, 'the browser inserts the text');
+  assert.equal(pasted.length, 1);
+  assert.deepEqual(sent, []);
+});

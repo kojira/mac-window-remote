@@ -4,11 +4,13 @@
 // The bar's typing layout follows the key panel being open (show/hide) or the field having
 // focus (D54); showing the field never focuses it, so the iOS keyboard stays down.
 import { charKeyName } from './modifiers.js';
+import { pastedImage } from './imagepaste.js';
 
 export class TextInput {
   /// dock: the key panel and bottom bar, kept above the iOS keyboard.
   /// modifiers: the key panel's ModifierState.
-  constructor({ field, bar, dock, modifiers, send }) {
+  /// onPasteImage(file): D68, an image pasted into the field goes to the Mac as an image.
+  constructor({ field, bar, dock, modifiers, send, onPasteImage = null }) {
     this.field = field;
     this.bar = bar;
     this.modifiers = modifiers;
@@ -60,6 +62,16 @@ export class TextInput {
           this.sendKey(name);
         }
       }
+    });
+
+    // D68: a pasted image (no text, or only its URL) is sent as an image, not as text; a text
+    // paste lands in the field as before.
+    field.addEventListener('paste', (e) => {
+      if (!onPasteImage) return;
+      const file = pastedImage(e.clipboardData);
+      if (!file) return;
+      e.preventDefault();
+      onPasteImage(file);
     });
 
     field.addEventListener('input', (e) => {

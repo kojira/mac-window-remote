@@ -49,6 +49,17 @@ private final class FakePasteboard: PasteboardReading, @unchecked Sendable {
         #expect(try json(watch.poll(pb))["seq"] as? Int == 2)
     }
 
+    /// D68: an image pasted from the device is our own change too (and has no text).
+    @Test func ownImagePasteIsNotSentBack() throws {
+        let pb = FakePasteboard()
+        var watch = MacClipboardWatch(baseline: pb)
+        pb.copy("a caption", types: ["public.png", "public.tiff", "public.utf8-plain-text"])
+        pb.ownWriteChangeCount = pb.changeCount
+        #expect(watch.poll(pb) == nil)
+        pb.copy("copied on the Mac")
+        #expect(try json(watch.poll(pb))["text"] as? String == "copied on the Mac")
+    }
+
     @Test func ownPasteIsNotSentBack() throws {
         let pb = FakePasteboard()
         var watch = MacClipboardWatch(baseline: pb)

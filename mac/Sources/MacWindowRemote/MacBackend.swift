@@ -391,6 +391,11 @@ final class MacBackend: SessionBackend, @unchecked Sendable {
             // Recorded as our own change, so D51 does not send it back to the device.
             await MainActor.run { SystemPasteboard.shared.writeOwnText(text) }
             await InputInjector.key("v", mods: [.cmd])
+        case .pasteImage(let data, let type):
+            // D68: the same focus and ⌘V as a text paste; the pasteboard holds image data.
+            if focus == .raised { try? await Task.sleep(for: Self.clickAfterRaise) }
+            await MainActor.run { SystemPasteboard.shared.writeOwnImage(data, type: type) }
+            await InputInjector.key("v", mods: [.cmd])
         }
         if case .scroll = action.kind { return nil }
         let total = ContinuousClock.now - started
@@ -435,6 +440,10 @@ struct InjectorPoster: DisplayEventPoster {
     func type(_ text: String) async { await InputInjector.type(text) }
     func paste(_ text: String) async {
         await MainActor.run { SystemPasteboard.shared.writeOwnText(text) }
+        await InputInjector.key("v", mods: [.cmd])
+    }
+    func pasteImage(_ data: Data, type: ImageType) async {
+        await MainActor.run { SystemPasteboard.shared.writeOwnImage(data, type: type) }
         await InputInjector.key("v", mods: [.cmd])
     }
 }

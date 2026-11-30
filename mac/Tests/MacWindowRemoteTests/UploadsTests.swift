@@ -251,6 +251,36 @@ import Testing
         #expect(m == .imageChunk(id: "i1", size: 10, offset: 4, bytes: Data([1, 2, 3])))
     }
 
+    /// D68: `image.paste` has the image chunk's framing and bounds.
+    @Test func decodesImagePasteChunk() throws {
+        let m = try BinaryClientMessage.decode(Self.frame(#"{"t":"image.paste","id":"p1","size":10,"offset":4}"#, Data([1, 2, 3])))
+        #expect(m == .imagePasteChunk(id: "p1", size: 10, offset: 4, bytes: Data([1, 2, 3])))
+        #expect(throws: ProtocolError.invalidValue("size")) {
+            try BinaryClientMessage.decode(Self.frame(#"{"t":"image.paste","id":"p","size":0,"offset":0}"#, Data([1])))
+        }
+        #expect(throws: ProtocolError.invalidValue("chunk")) {
+            try BinaryClientMessage.decode(Self.frame(#"{"t":"image.paste","id":"p","size":1,"offset":0}"#, Data([1, 2])))
+        }
+    }
+
+    /// D68: the original bytes under their own type first (a GIF stays animated), then TIFF.
+    @Test func imagePasteboardContentTypes() {
+        let tiff = Data("TIFF".utf8)
+        func types(_ type: ImageType) -> [String] {
+            ImagePasteboardContent.representations(Data([1]), type: type, tiff: { _ in tiff }).map(\.type)
+        }
+        #expect(types(.png) == ["public.png", "public.tiff"])
+        #expect(types(.jpeg) == ["public.jpeg", "public.tiff"])
+        #expect(types(.gif) == ["com.compuserve.gif", "public.tiff"])
+        #expect(types(.webp) == ["org.webmproject.webp", "public.tiff"])
+        #expect(types(.heic) == ["public.heic", "public.tiff"])
+        let gif = Data("GIF89a".utf8)
+        let reps = ImagePasteboardContent.representations(gif, type: .gif, tiff: { _ in tiff })
+        #expect(reps.map(\.data) == [gif, tiff])
+        // Undecodable for TIFF: the original type alone.
+        #expect(ImagePasteboardContent.representations(gif, type: .gif, tiff: { _ in nil }).map(\.type) == ["com.compuserve.gif"])
+    }
+
     @Test func rejectsInvalidImageChunks() {
         func decode(_ header: String, _ payload: Data = Data([1])) throws -> BinaryClientMessage {
             try BinaryClientMessage.decode(Self.frame(header, payload))

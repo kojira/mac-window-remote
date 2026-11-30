@@ -15,12 +15,13 @@ import {
   viewStateMatches, viewerControls,
 } from './displays.js';
 import { MacClipboard } from './macclip.js';
+import { preparePastedImage } from './imagepaste.js';
 import { TerminalView, isAtBottom, isCopyShortcut } from './termview.js';
 import { AUDIO_KEY, AudioMode, AudioOutput, audioAriaLabel, audioButtonLabel } from './audio.js';
 import { MicControl, micAriaLabel } from './mic.js';
 import {
   CLIPBOARD_MODES, FILE_MAX_BYTES, FILE_MAX_LABEL, FolderUploader, IMAGE_MAX_BYTES, UPLOAD_BUFFER_BYTES, clipboardMessage, fileChunkMessages,
-  imageChunkMessages, readClipboardForMac, sendChunks, shortPath,
+  imageChunkMessages, imagePasteMessages, readClipboardForMac, sendChunks, shortPath,
 } from './upload.js';
 
 /// The viewed window {id, app, title} (D33: slots store the app and title too), or a display
@@ -986,10 +987,19 @@ function socketTransport() {
   };
 }
 
-/// Sends an image (D36) or, with asFile, any file under its own name (D42). Both share the
-/// chunked upload, the progress toast, and "a newer pick cancels the older one". A file is
-/// read one chunk at a time, so up to 2 GB never sits in memory.
-async function uploadImage(file, { asFile = false } = {}) {
+/// D68: an image pasted in the text field or with ⌘V on a desktop goes to the Mac as an image
+/// (converted to PNG first when the Mac may not paste its type well).
+async function pasteImage(file) {
+  if (!canUpload()) return;
+  const image = await preparePastedImage(file, { toast });
+  if (image) uploadImage(image, { asPaste: true });
+}
+
+/// Sends an image (D36) or, with asFile, any file under its own name (D42), or with asPaste an
+/// image pasted as an image (D68). They share the chunked upload, the progress toast, and "a
+/// newer pick cancels the older one". A file is read one chunk at a time, so up to 2 GB never
+/// sits in memory.
+async function uploadImage(file, { asFile = false, asPaste = false } = {}) {
   const what = asFile ? 'File' : 'Image';
   if (file.size > (asFile ? FILE_MAX_BYTES : IMAGE_MAX_BYTES)) {
     toast(`${what} too large (max ${asFile ? FILE_MAX_LABEL : '25 MiB'})`);
@@ -1011,9 +1021,9 @@ async function uploadImage(file, { asFile = false } = {}) {
   }
   if (upload.cancelled) return;
   if (!canUpload()) { imageUpload = null; return; }
-  const id = nextUploadId(asFile ? 'f' : 'i');
+  const id = nextUploadId(asFile ? 'f' : asPaste ? 'p' : 'i');
   upload.sending = true;
-  pendingUploads.set(id, { kind: asFile ? 'file' : 'image' });
+  pendingUploads.set(id, { kind: asFile ? 'file' : asPaste ? 'pastedImage' : 'image' });
   const size = file.size;
   const showProgress = size > 2 * UPLOAD_BUFFER_BYTES;
   const progress = (sent) => {
@@ -1023,7 +1033,8 @@ async function uploadImage(file, { asFile = false } = {}) {
   let outcome;
   try {
     outcome = await sendChunks({
-      chunks: asFile ? fileChunkMessages(id, file.name, source) : imageChunkMessages(id, source),
+      chunks: asFile ? fileChunkMessages(id, file.name, source)
+        : asPaste ? imagePasteMessages(id, source) : imageChunkMessages(id, source),
       size,
       transport: socketTransport(),
       isCancelled: () => upload.cancelled,
@@ -1049,13 +1060,14 @@ function onUploadReply(msg) {
   if (!pending) return;
   pendingUploads.delete(msg.id);
   if (msg.t === 'result') {
-    if (pending.kind === 'image' || pending.kind === 'file') toast(`Pasted path: ${shortPath(msg.path || '')}`);
+    if (pending.kind === 'pastedImage') toast('Pasted image');
+    else if (pending.kind === 'image' || pending.kind === 'file') toast(`Pasted path: ${shortPath(msg.path || '')}`);
     else toast(CLIPBOARD_MODES[pending.mode].done(pending.chars));
     return;
   }
   switch (msg.code) {
     case 'too_large':
-      toast({ image: 'Image too large (max 25 MiB)', file: `File too large (max ${FILE_MAX_LABEL})` }[pending.kind] ?? 'Text too large (max 1 MiB)');
+      toast({ image: 'Image too large (max 25 MiB)', pastedImage: 'Image too large (max 25 MiB)', file: `File too large (max ${FILE_MAX_LABEL})` }[pending.kind] ?? 'Text too large (max 1 MiB)');
       break;
     case 'unsupported_type':
       toast('Not a supported image (PNG, JPEG, HEIC, GIF, WebP)');
@@ -1127,6 +1139,7 @@ const textInput = new TextInput({
   dock: $('dock'),
   modifiers,
   send: sendInput,
+  onPasteImage: pasteImage,
 });
 
 const keyPanel = new KeyPanel({
@@ -1213,6 +1226,7 @@ const desktopKeys = new DesktopKeyboard({
   send: sendInput,
   // D67: ⌘C / Ctrl+C with text selected in the text view copies it here, not on the Mac.
   keepLocal: (e) => isCopyShortcut(e) && termView.hasSelection(),
+  onPasteImage: pasteImage,
 });
 
 function focusKeySink() {

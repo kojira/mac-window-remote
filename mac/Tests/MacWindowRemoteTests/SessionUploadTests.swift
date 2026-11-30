@@ -14,7 +14,12 @@ private final class NoCapture: CaptureHandle { func stop() {} }
 private final class PasteRecordingBackend: SessionBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var texts: [String] = []
+    private var order: [String] = []
+    private var images: [(Data, ImageType)] = []
     var pasted: [String] { lock.withLock { texts } }
+    /// Every discrete input in the order it was performed (log names).
+    var performed: [String] { lock.withLock { order } }
+    var pastedImages: [(Data, ImageType)] { lock.withLock { images } }
 
     func permissions() -> PermissionsStatus { PermissionsStatus(screenRecording: true, accessibility: true) }
     func listWindows() async throws -> [WindowItem] { [] }
@@ -23,6 +28,9 @@ private final class PasteRecordingBackend: SessionBackend, @unchecked Sendable {
     }
     func perform(_ action: InputAction) async -> ErrorCode? {
         if case .paste(let text) = action.kind { lock.withLock { texts.append(text) } }
+        if case .pasteImage(let data, let type) = action.kind { lock.withLock { images.append((data, type)) } }
+        if case .move = action.kind { return nil }
+        lock.withLock { order.append(action.kind.logName) }
         return nil
     }
     func focus(windowId: UInt32) async {}
@@ -128,6 +136,10 @@ private final class FakeMacPasteboard: MacPasteboard, @unchecked Sendable {
         lock.withLock { count += 1; current = text; own = count }
     }
 
+    func writeOwnImage(_ data: Data, type: ImageType) {
+        lock.withLock { count += 1; current = nil; own = count }
+    }
+
     /// Another app copying on the Mac.
     func copy(_ text: String) {
         lock.withLock { count += 1; current = text }
@@ -164,6 +176,90 @@ private final class FakeMacPasteboard: MacPasteboard, @unchecked Sendable {
                 guard let next = try await nextText() else { Issue.record("no clipboard.mac"); return }
                 #expect(next.contains(#""t":"clipboard.mac""#) && next.contains(#""seq":1"#))
                 #expect(next.contains("copied on the Mac"))
+                try await outbound.close(.normalClosure, reason: nil)
+            }
+        }
+    }
+}
+
+/// D68 through the real server and session: `image.paste` chunks are assembled in memory and
+/// pasted as image data through the input pipeline; nothing is saved in the uploads directory.
+@Suite(.serialized) struct SessionImagePasteTests {
+    static let owner = "owner@example.com"
+
+    @Test func pastedImageGoesThroughThePipelineAfterEarlierKeysAndSavesNothing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mwr-session-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = UploadStore(directory: root.appendingPathComponent("uploads"))
+        let backend = PasteRecordingBackend()
+        let hub = SessionHub(owner: OwnerLogin(override: { "" }, query: { Self.owner }), backend: backend, uploads: store)
+        let app = Server.makeApplication(port: 0, webRoot: nil, hub: hub)
+        let image = UploadsTests.png + Data(repeating: 7, count: 300_000)
+        try await app.test(.live) { client in
+            var fields = HTTPFields()
+            fields[HTTPField.Name(TailscaleIdentity.loginHeader)!] = Self.owner
+            try await client.ws("/ws", configuration: WebSocketClientConfiguration(additionalHeaders: fields)) { inbound, outbound, _ in
+                var it = inbound.messages(maxSize: 1 << 20).makeAsyncIterator()
+                func nextText() async throws -> String? {
+                    guard case .text(let t)? = try await it.next() else { return nil }
+                    return t
+                }
+                _ = try await nextText() // hello
+                try await outbound.write(.text(#"{"t":"view.start","windowId":7}"#))
+                _ = try await nextText() // starting
+                _ = try await nextText() // streaming
+                let chunk = BinaryClientMessage.maxChunkBytes
+                for offset in stride(from: 0, to: image.count, by: chunk) {
+                    let part = image[offset..<min(offset + chunk, image.count)]
+                    try await outbound.write(.binary(SessionUploadTests.frame(
+                        #"{"t":"image.paste","id":"p1","size":\#(image.count),"offset":\#(offset)}"#, Data(part))))
+                }
+                guard let reply = try await nextText() else { Issue.record("no reply"); return }
+                #expect(reply.contains(#""t":"result""#) && reply.contains(#""id":"p1""#))
+                #expect(!reply.contains(#""path""#))
+                #expect(backend.performed == ["paste.image"])
+                #expect(backend.pastedImages.count == 1)
+                #expect(backend.pastedImages.first?.0 == image)
+                #expect(backend.pastedImages.first?.1 == .png)
+                #expect(backend.pasted.isEmpty, "no path is pasted")
+                let saved = (try? FileManager.default.contentsOfDirectory(atPath: store.directory.path)) ?? []
+                #expect(saved.isEmpty, "nothing is saved")
+
+                // Over 25 MiB: too_large at the first chunk, and nothing is pasted.
+                try await outbound.write(.binary(SessionUploadTests.frame(
+                    #"{"t":"image.paste","id":"p2","size":\#(ImageUploadAssembler.maxImageBytes + 1),"offset":0}"#, UploadsTests.png)))
+                guard let r2 = try await nextText() else { Issue.record("no reply"); return }
+                #expect(r2.contains(#""t":"error""#) && r2.contains(#""id":"p2""#) && r2.contains("too_large"))
+                // Not an image: unsupported_type.
+                try await outbound.write(.binary(SessionUploadTests.frame(
+                    #"{"t":"image.paste","id":"p3","size":4,"offset":0}"#, Data("%PDF".utf8))))
+                guard let r3 = try await nextText() else { Issue.record("no reply"); return }
+                #expect(r3.contains(#""id":"p3""#) && r3.contains("unsupported_type"))
+                #expect(backend.pastedImages.count == 1)
+                try await outbound.close(.normalClosure, reason: nil)
+            }
+        }
+    }
+
+    @Test func imagePasteWithoutAViewedWindowIsWindowNotFound() async throws {
+        let backend = PasteRecordingBackend()
+        let hub = SessionHub(owner: OwnerLogin(override: { "" }, query: { Self.owner }), backend: backend)
+        let app = Server.makeApplication(port: 0, webRoot: nil, hub: hub)
+        try await app.test(.live) { client in
+            var fields = HTTPFields()
+            fields[HTTPField.Name(TailscaleIdentity.loginHeader)!] = Self.owner
+            try await client.ws("/ws", configuration: WebSocketClientConfiguration(additionalHeaders: fields)) { inbound, outbound, _ in
+                var it = inbound.messages(maxSize: 1 << 20).makeAsyncIterator()
+                func nextText() async throws -> String? {
+                    guard case .text(let t)? = try await it.next() else { return nil }
+                    return t
+                }
+                _ = try await nextText() // hello
+                try await outbound.write(.binary(SessionUploadTests.frame(
+                    #"{"t":"image.paste","id":"p1","size":12,"offset":0}"#, UploadsTests.png)))
+                guard let reply = try await nextText() else { Issue.record("no reply"); return }
+                #expect(reply.contains(#""id":"p1""#) && reply.contains("window_not_found"))
+                #expect(backend.pastedImages.isEmpty)
                 try await outbound.close(.normalClosure, reason: nil)
             }
         }

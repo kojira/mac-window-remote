@@ -26,6 +26,7 @@ private final class RecordingPoster: DisplayEventPoster, @unchecked Sendable {
     func key(_ name: String, mods: [KeyModifier]) async { add("key \(name)") }
     func type(_ text: String) async { add("type \(text)") }
     func paste(_ text: String) async { add("paste") }
+    func pasteImage(_ data: Data, type: ImageType) async { add("pasteImage \(type.rawValue)") }
 }
 
 /// A backend with one display (id 2) at a fake frame; records focus calls and display actions.
@@ -134,12 +135,13 @@ private final class DisplayBackend: SessionBackend, @unchecked Sendable {
         let frame = CGRect(x: -1920, y: -200, width: 1920, height: 1080)
         let at = CursorState(u: 0.5, v: 0.5)
         for kind: InputAction.Kind in [.move, .click, .rightClick, .scroll(du: 0, dv: 0.1), .key("c", mods: [.cmd]),
-                                       .text("hi"), .paste("x"), .mouseButton(.left, down: true, clicks: 1)] {
+                                       .text("hi"), .paste("x"), .pasteImage(UploadsTests.png, .png),
+                                       .mouseButton(.left, down: true, clicks: 1)] {
             #expect(await DisplayInput.perform(InputAction(target: .display(2), cursor: at, kind: kind), frame: frame,
                                                clickState: 2, poster: poster) == nil)
         }
         #expect(poster.posts == ["move -960,340", "click -960,340 x2", "rightClick -960,340", "scroll 0,108",
-                                 "key c", "type hi", "paste", "down 0 -960,340"])
+                                 "key c", "type hi", "paste", "pasteImage png", "down 0 -960,340"])
         #expect(await DisplayInput.perform(InputAction(target: .display(2), cursor: at, kind: .menuPress(path: [1], titles: ["File"])),
                                            frame: frame, clickState: 1, poster: poster) == .menuUnavailable)
     }

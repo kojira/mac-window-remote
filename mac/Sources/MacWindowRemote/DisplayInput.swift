@@ -1,3 +1,4 @@
+import Foundation
 import CoreGraphics
 
 /// What a session views (D56): one window (the original mode) or a whole display.
@@ -38,6 +39,8 @@ protocol DisplayEventPoster: Sendable {
     func type(_ text: String) async
     /// Puts the text on the Mac clipboard (as our own change, D51) and presses ⌘V.
     func paste(_ text: String) async
+    /// Puts the image on the Mac clipboard (as our own change, D51, D68) and presses ⌘V.
+    func pasteImage(_ data: Data, type: ImageType) async
 }
 
 enum DisplayInput {
@@ -68,6 +71,7 @@ enum DisplayInput {
         case .text(let text): await poster.type(text)
         case .key(let name, let mods): await poster.key(name, mods: mods)
         case .paste(let text): await poster.paste(text)
+        case .pasteImage(let data, let type): await poster.pasteImage(data, type: type)
         case .menuPress: return .menuUnavailable
         }
         return nil

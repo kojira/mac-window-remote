@@ -18,6 +18,8 @@ struct InputAction: Sendable {
         case key(String, mods: [KeyModifier])
         /// Put the text on the Mac clipboard, then ⌘V into the window (D36).
         case paste(String)
+        /// Put the image on the Mac clipboard as image data, then ⌘V into the window (D68).
+        case pasteImage(Data, ImageType)
         /// Press the app's menu item at `path` if the titles along it still match (D43).
         case menuPress(path: [Int], titles: [String])
     }
@@ -38,6 +40,7 @@ enum DiscreteInput: Sendable {
     case text(String)
     case key(String, mods: [KeyModifier])
     case paste(String)
+    case pasteImage(Data, ImageType)
     case menuPress(path: [Int], titles: [String])
 }
 
@@ -190,6 +193,7 @@ actor InputPipeline {
         case .text(let text): kind = .text(text)
         case .key(let name, let mods): kind = .key(name, mods: mods)
         case .paste(let text): kind = .paste(text)
+        case .pasteImage(let data, let type): kind = .pasteImage(data, type)
         case .menuPress(let path, let titles): kind = .menuPress(path: path, titles: titles)
         }
         discrete.append(InputAction(target: target, cursor: cursor, kind: kind, reply: reply))
@@ -313,6 +317,7 @@ extension DiscreteInput {
         case .text: return "text"
         case .key: return "key"
         case .paste: return "paste"
+        case .pasteImage: return "paste.image"
         case .menuPress: return "menu.press"
         }
     }
@@ -338,6 +343,7 @@ extension InputAction.Kind {
         case .text: return "text"
         case .key: return "key"
         case .paste: return "paste"
+        case .pasteImage: return "paste.image"
         case .menuPress: return "menu.press"
         }
     }
