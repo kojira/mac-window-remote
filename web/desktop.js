@@ -1,6 +1,7 @@
 // Desktop (PC) browser input: mouse and physical keyboard (DESIGN.md D45). The pure functions
 // translate DOM events into protocol messages; DesktopKeyboard wires keys and IME to the
 // hidden `#key-sink` textarea. The iPhone never takes these paths.
+import { pastedImage } from './imagepaste.js';
 
 /// KeyboardEvent.code → §4.3 key name. Letters, digits, and punctuation are key positions
 /// (US layout), so shortcuts such as ⌘Z work on any layout.
@@ -54,6 +55,14 @@ export function keyMessage(e) {
   return { t: 'key', key, mods: modsOf(e) };
 }
 
+/// D68: how long a ⌘V waits for the browser's paste event before it is sent as the key.
+export const PASTE_WAIT_MS = 200;
+
+/// ⌘V (Mac) or Ctrl+V (Windows, Linux) with no other modifier.
+export function isPasteShortcut(msg) {
+  return msg?.t === 'key' && msg.key === 'v' && msg.mods.length === 1 && (msg.mods[0] === 'cmd' || msg.mods[0] === 'ctrl');
+}
+
 /// MouseEvent.button → the Mac button; back/forward buttons are not forwarded.
 export function mouseButtonName(button) {
   return { 0: 'left', 1: 'middle', 2: 'right' }[button] ?? null;
@@ -95,17 +104,26 @@ export function stageToWindow(x, y, { tx, ty, scale, width, height }, clamp) {
 /// holds focus while the viewer is active on a desktop, so an IME can compose into it.
 /// isActive(): the viewer is shown with no sheet or text field in use. send(msg): control.
 /// keepLocal(e): this key stays in the browser, e.g. ⌘C with text selected in the D67 text view.
+/// onPasteImage(file): D68, ⌘V / Ctrl+V with an image on this device's clipboard sends it as an
+/// image instead of the key.
 export class DesktopKeyboard {
-  constructor({ sink, isActive, send, keepLocal = () => false }) {
+  constructor({ sink, isActive, send, keepLocal = () => false, onPasteImage = null,
+    setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (t) => clearTimeout(t) }) {
     this.sink = sink;
     this.isActive = isActive;
     this.send = send;
     this.keepLocal = keepLocal;
+    this.onPasteImage = onPasteImage;
+    this.setTimer = setTimer;
+    this.clearTimer = clearTimer;
     this.composing = false;
     this.forwarded = new Set(); // codes whose keydown was forwarded, so their keyup is eaten too
+    this.pendingPaste = null; // {msg, timer}: a ⌘V waiting for the browser's paste event (D68)
+    this.pasteSentAsKey = false; // that ⌘V already went as the key; its late paste is dropped
     if (!sink) return;
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
     window.addEventListener('keyup', (e) => this.onKeyUp(e));
+    window.addEventListener('paste', (e) => this.onPaste(e));
     sink.addEventListener('compositionstart', () => this.onCompositionStart());
     sink.addEventListener('compositionend', (e) => this.onCompositionEnd(e));
     // Text inserted without a forwarded keydown (the emoji picker, dictation) is sent as
@@ -128,12 +146,48 @@ export class DesktopKeyboard {
   }
 
   onKeyDown(e) {
+    this.flushPaste();
+    this.pasteSentAsKey = false;
     if (this.composing || !this.isActive() || !this.focusedHere() || this.keepLocal(e)) return;
     const msg = keyMessage(e);
     if (!msg) return;
-    e.preventDefault();
     this.forwarded.add(e.code);
+    // D68: ⌘V / Ctrl+V is not prevented, so the browser fires `paste` with this device's
+    // clipboard (no permission prompt). An image goes as an image; anything else sends the
+    // same key as before. Without a paste event the key goes after PASTE_WAIT_MS.
+    if (this.onPasteImage && isPasteShortcut(msg)) {
+      this.pendingPaste = { msg, timer: this.setTimer(() => this.flushPaste(), PASTE_WAIT_MS) };
+      return;
+    }
+    e.preventDefault();
     this.send(msg);
+  }
+
+  /// The browser's paste for a held ⌘V (D68). Never inserts into the key sink.
+  onPaste(e) {
+    const pending = this.pendingPaste;
+    if (!pending) {
+      // The ⌘V went as the key already: its paste must not reach the key sink as text too.
+      if (this.pasteSentAsKey && e.target === this.sink) e.preventDefault();
+      this.pasteSentAsKey = false;
+      return;
+    }
+    this.clearTimer(pending.timer);
+    this.pendingPaste = null;
+    e.preventDefault();
+    const file = pastedImage(e.clipboardData);
+    if (file && this.isActive()) this.onPasteImage(file);
+    else this.send(pending.msg);
+  }
+
+  /// Sends a held ⌘V as the key (no paste event came, or another key followed).
+  flushPaste() {
+    const pending = this.pendingPaste;
+    if (!pending) return;
+    this.clearTimer(pending.timer);
+    this.pendingPaste = null;
+    this.pasteSentAsKey = true;
+    this.send(pending.msg);
   }
 
   onKeyUp(e) {
