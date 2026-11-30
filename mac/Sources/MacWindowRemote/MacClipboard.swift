@@ -52,11 +52,45 @@ struct MacClipboardWatch {
     }
 }
 
-/// The Mac pasteboard the device's text is written to (D36 paste, D52 Copy to Mac). A write
-/// records its change count as `ownWriteChangeCount`, so D51 does not send it back.
+/// The Mac pasteboard the device's text (D36 paste, D52 Copy to Mac) or image (D68) is
+/// written to. A write records its change count as `ownWriteChangeCount`, so D51 does not send
+/// it back.
 protocol MacPasteboard: PasteboardReading {
     /// Replaces the pasteboard with `text` (string only) and remembers the change as ours.
     func writeOwnText(_ text: String)
+    /// D68: replaces the pasteboard with the image (`ImagePasteboardContent`) and remembers the
+    /// change as ours.
+    func writeOwnImage(_ data: Data, type: ImageType)
+}
+
+/// D68: what an image pasted from the device puts on the Mac pasteboard, as one item: the
+/// original bytes under their own type (a GIF keeps its animation), then TIFF for apps that
+/// read only `NSImage`/TIFF. PNG, JPEG, GIF, and TIFF are what most Mac apps paste.
+enum ImagePasteboardContent {
+    /// The pasteboard type of the original bytes.
+    static func originalType(_ type: ImageType) -> String {
+        switch type {
+        case .png: return "public.png"
+        case .jpeg: return "public.jpeg"
+        case .gif: return "com.compuserve.gif"
+        case .heic: return "public.heic"
+        case .heif: return "public.heif"
+        case .webp: return "org.webmproject.webp"
+        }
+    }
+
+    static let tiffType = "public.tiff"
+
+    /// The (type, bytes) pairs in the order they are written. `tiff` renders the image as
+    /// TIFF (NSImage in the app, a stub in tests); nil when it cannot be decoded.
+    static func representations(_ data: Data, type: ImageType, tiff: (Data) -> Data?) -> [(type: String, data: Data)] {
+        var out: [(type: String, data: Data)] = [(originalType(type), data)]
+        if let t = tiff(data) { out.append((tiffType, t)) }
+        return out
+    }
+
+    /// TIFF through `NSImage`, as AppKit apps read pasted images.
+    static func systemTIFF(_ data: Data) -> Data? { NSImage(data: data)?.tiffRepresentation }
 }
 
 /// `NSPasteboard.general`. `writeOwnText` records the resulting change count under the same
@@ -78,6 +112,18 @@ final class SystemPasteboard: MacPasteboard, @unchecked Sendable {
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
+            ownWrite = pasteboard.changeCount
+        }
+    }
+
+    func writeOwnImage(_ data: Data, type: ImageType) {
+        let representations = ImagePasteboardContent.representations(data, type: type, tiff: ImagePasteboardContent.systemTIFF)
+        lock.withLock {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            let item = NSPasteboardItem()
+            for r in representations { item.setData(r.data, forType: NSPasteboard.PasteboardType(r.type)) }
+            pasteboard.writeObjects([item])
             ownWrite = pasteboard.changeCount
         }
     }

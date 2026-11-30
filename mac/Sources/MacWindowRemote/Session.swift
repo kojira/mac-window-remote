@@ -286,6 +286,8 @@ actor Session {
     // Image and file uploads (D36, D42), and files uploaded into a Mac folder (D58).
     private let uploads: UploadStore
     private var images = ImageUploadAssembler()
+    /// D68: images pasted as images, assembled in memory and never saved.
+    private var pastedImages = ImageUploadAssembler()
     private var pastedFiles: FileUploadReceiver
     private var folderFiles: FileUploadReceiver
 
@@ -845,6 +847,8 @@ actor Session {
             await setMacClipboard(text, id: id)
         case .imageChunk(let id, let size, let offset, let bytes):
             await imageChunk(id: id, size: size, offset: offset, bytes: bytes)
+        case .imagePasteChunk(let id, let size, let offset, let bytes):
+            await imagePasteChunk(id: id, size: size, offset: offset, bytes: bytes)
         case .fileChunk(let id, let size, let offset, let bytes, let name):
             await fileChunk(id: id, size: size, offset: offset, bytes: bytes, name: name)
         case .filesPut(let id, let size, let offset, let bytes, let name, let dest):
@@ -883,6 +887,32 @@ actor Session {
             log.info("image saved type=\(type.rawValue, privacy: .public) bytes=\(image.count, privacy: .public)")
         }
         await pasteIntoViewedWindow(url.path, id: id, path: url.path)
+    }
+
+    /// D68: an image pasted as an image. Assembled in memory like an image chunk (the same
+    /// 25 MiB limit and type sniffing), never written to disk; then the pasteboard gets the
+    /// image data and ⌘V goes to the viewed window through the ordered input pipeline.
+    private func imagePasteChunk(id: String, size: Int, offset: Int, bytes: Data) async {
+        if offset == 0, viewingWindowId == nil, viewingDisplayId == nil {
+            pastedImages.reject(id: id)
+            await sendUploadError(.windowNotFound, id: id)
+            return
+        }
+        switch pastedImages.receive(id: id, size: size, offset: offset, bytes: bytes) {
+        case .needMore, .ignored:
+            return
+        case .failed(let code):
+            await sendUploadError(code, id: id)
+        case .complete(let image, let type):
+            log.info("image paste received type=\(type.rawValue, privacy: .public) bytes=\(image.count, privacy: .public)")
+            await input.submit(.pasteImage(image, type)) { [weak self] code in
+                if let code {
+                    await self?.sendUploadError(code, id: id)
+                } else {
+                    await self?.send(.result(id: id, path: nil))
+                }
+            }
+        }
     }
 
     /// A 📎 File chunk (D42): streamed to `<uploads>/<UUID>/<name>`, then its path is pasted.

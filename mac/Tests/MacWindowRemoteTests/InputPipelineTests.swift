@@ -34,6 +34,26 @@ private final class RecordingBackend: SessionBackend, @unchecked Sendable {
 }
 
 @Suite struct InputPipelineTests {
+    /// D68: an image paste is a discrete input, posted after the keys submitted before it and
+    /// before those after it, and its reply gets the outcome.
+    @Test func imagePasteRunsInOrderWithKeys() async throws {
+        let backend = RecordingBackend()
+        let pipeline = InputPipeline(backend: backend, onError: { _ in }, onCursor: { _, _ in })
+        await pipeline.setTarget(.window(1))
+        let replied = Replied()
+        await pipeline.submit(.key("a", mods: []))
+        await pipeline.submit(.text("hi"))
+        await pipeline.submit(.pasteImage(UploadsTests.png, .png)) { code in await replied.set(code) }
+        await pipeline.submit(.key("Enter", mods: []))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while backend.performed.filter({ $0 != "move" }).count < 4, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(backend.performed.filter { $0 != "move" } == ["key", "text", "paste.image", "key"])
+        #expect(await replied.done)
+        await pipeline.shutdown()
+    }
+
     /// A discrete input that waits for an in-flight motion post must not spin on the
     /// finished post (a livelock that stopped all later input).
     @Test func clicksAfterMovesAreAllPosted() async throws {
@@ -74,4 +94,10 @@ private final class RecordingBackend: SessionBackend, @unchecked Sendable {
         #expect(!moves.contains { $0.cursor == CursorState(u: 0.9, v: 0.9) })
         await pipeline.shutdown()
     }
+}
+
+private actor Replied {
+    var done = false
+    var code: ErrorCode?
+    func set(_ c: ErrorCode?) { done = true; code = c }
 }

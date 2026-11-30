@@ -458,6 +458,9 @@ enum BinaryClientMessage: Equatable {
     case clipboardSet(id: String, text: String)
     /// One chunk of an image; `size` is the whole image, `offset` where `bytes` go.
     case imageChunk(id: String, size: Int, offset: Int, bytes: Data)
+    /// D68: one chunk of an image pasted as an image (put on the Mac clipboard as image data,
+    /// then ⌘V); the same chunking and limits as `imageChunk`, but no file is saved.
+    case imagePasteChunk(id: String, size: Int, offset: Int, bytes: Data)
     /// One chunk of any file (D42); `name` is the phone's file name on the chunk at offset 0 and
     /// empty on the others.
     case fileChunk(id: String, size: Int, offset: Int, bytes: Data, name: String)
@@ -511,13 +514,14 @@ enum BinaryClientMessage: Equatable {
                 throw ProtocolError.invalidValue("text")
             }
             return h.t == "clipboard.paste" ? .clipboardPaste(id: id, text: text) : .clipboardSet(id: id, text: text)
-        case "image.chunk", "file.chunk", "files.put":
+        case "image.chunk", "image.paste", "file.chunk", "files.put":
             guard let size = h.size, size > 0 else { throw ProtocolError.invalidValue("size") }
             guard let offset = h.offset, offset >= 0 else { throw ProtocolError.invalidValue("offset") }
             guard !payload.isEmpty, payload.count <= maxChunkBytes, offset + payload.count <= size else {
                 throw ProtocolError.invalidValue("chunk")
             }
             if h.t == "image.chunk" { return .imageChunk(id: id, size: size, offset: offset, bytes: payload) }
+            if h.t == "image.paste" { return .imagePasteChunk(id: id, size: size, offset: offset, bytes: payload) }
             if h.t == "files.put" {
                 // A missing or bad `dest` fails at the destination check, so the rest of the
                 // upload's chunks are ignored there.
