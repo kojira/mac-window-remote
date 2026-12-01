@@ -88,7 +88,7 @@ enum NmeshFixture {
     }
 
     @Test func nameDecoding() {
-        #expect(NmeshPeer.decodeName("Kojira%27s%20iPhone") == "Kojira's iPhone")
+        #expect(NmeshPeer.decodeName("Alice%27s%20iPhone") == "Alice's iPhone")
         #expect(NmeshPeer.decodeName("%E3%81%93%E3%82%93") == "こん")
         #expect(NmeshPeer.decodeName("a+b") == "a+b")
         #expect(NmeshPeer.decodeName("bad%zz") == nil)
