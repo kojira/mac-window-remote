@@ -14,22 +14,24 @@ final class NmeshDevices: @unchecked Sendable {
         var lastSeen: Date
     }
 
-    static let standard = NmeshDevices()
+    /// The app's devices, kept in `UserDefaults.standard`.
+    static let standard = NmeshDevices(defaults: .standard)
     static let allowedKey = "nmeshAllowedDevices"
     /// Waiting devices kept at most; the least recently seen goes first.
     static let maxPending = 8
 
     private let lock = NSLock()
-    private let defaults: UserDefaults
+    /// Nil keeps the allowed list in memory only (a hub made without the app's store).
+    private let defaults: UserDefaults?
     private let now: @Sendable () -> Date
     private var allowedList: [Allowed]
     private var pendingList: [Pending] = []
     private var changeHandler: (@Sendable () -> Void)?
 
-    init(defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = { Date() }) {
+    init(defaults: UserDefaults?, now: @escaping @Sendable () -> Date = { Date() }) {
         self.defaults = defaults
         self.now = now
-        let stored = defaults.data(forKey: Self.allowedKey).flatMap { try? JSONDecoder().decode([Allowed].self, from: $0) } ?? []
+        let stored = defaults?.data(forKey: Self.allowedKey).flatMap { try? JSONDecoder().decode([Allowed].self, from: $0) } ?? []
         allowedList = stored.filter { NmeshPeer.isValidPubkey($0.pubkey) }
     }
 
@@ -118,6 +120,7 @@ final class NmeshDevices: @unchecked Sendable {
 
     /// Called with the lock held.
     private func save() {
-        if let data = try? JSONEncoder().encode(allowedList) { defaults.set(data, forKey: Self.allowedKey) }
+        guard let defaults, let data = try? JSONEncoder().encode(allowedList) else { return }
+        defaults.set(data, forKey: Self.allowedKey)
     }
 }

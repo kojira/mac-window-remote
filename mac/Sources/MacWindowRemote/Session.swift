@@ -138,7 +138,7 @@ actor SessionHub {
     private var downloads = DownloadTokenStore()
     private let onStatus: @Sendable (ConnectionStatus) -> Void
 
-    init(owner: OwnerLogin, nmeshDevices: NmeshDevices = .standard, backend: any SessionBackend, uploads: UploadStore = .standard,
+    init(owner: OwnerLogin, nmeshDevices: NmeshDevices = NmeshDevices(defaults: nil), backend: any SessionBackend, uploads: UploadStore = .standard,
          pasteboard: (any MacPasteboard)? = nil, maxFileBytes: Int = FileUploadReceiver.maxFileBytes,
          onStatus: @escaping @Sendable (ConnectionStatus) -> Void = { _ in }) {
         self.owner = owner

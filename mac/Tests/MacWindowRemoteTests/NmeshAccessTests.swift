@@ -163,7 +163,7 @@ enum NmeshFixture {
 
     /// D2, D69: every listener binds to 127.0.0.1 only.
     @Test func listenersBindLoopbackOnly() async {
-        let hub = SessionHub(owner: OwnerLogin(override: { F.owner }), nmeshDevices: NmeshDevices(defaults: TestDefaults().defaults),
+        let hub = SessionHub(owner: OwnerLogin(override: { F.owner }), nmeshDevices: NmeshDevices(defaults: nil),
                              backend: NmeshFakeBackend())
         for listener in AccessListener.allCases {
             let app = Server.makeApplication(port: 18780, listener: listener, webRoot: nil, hub: hub)
