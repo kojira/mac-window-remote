@@ -595,6 +595,8 @@ Unknown key names are rejected with `bad_request`.
 | `App.swift` | `@main`, `MenuBarExtra`, windows for Pair / Setup / Settings |
 | `Settings.swift` | UserDefaults (port, iPhone URL), `SMAppService` toggle |
 | `TailscaleIdentity.swift` | owner login from `tailscale status --json` (cached, Settings override), header check (§12 D32) |
+| `AccessControl.swift` | `AccessDecision`: the one access rule per listener (Tailscale D32, nmesh D69), `Nmesh-Peer-*` parsing, npub |
+| `NmeshDevices.swift` | allowed nmesh devices (UserDefaults) and devices waiting for approval (memory) (§42 D69) |
 | `Permissions.swift` | preflight/request/open-settings/relaunch |
 | `Server.swift` | Hummingbird app: static files (bundle or `MWR_WEB_ROOT`), `/ws` |
 | `Session.swift` | one active client, auth, message decode/dispatch, replace logic, pings |
@@ -2636,3 +2638,25 @@ This is a simple plain-text editor: one UTF-8 file at a time, no syntax colours,
 4. A GIF pasted into an app that shows GIFs stays animated; an image over 25 MiB shows "Image too large (max 25 MiB)" and nothing is pasted. No file is left in the uploads directory.
 5. No D51 banner or "Copied from the Mac" toast follows an image paste. 🖼 Image and 📎 File still paste the path.
 6. *Unit:* `image.paste` decoding; `ImagePasteboardContent` types for PNG/JPEG/GIF/WebP/HEIC; the paste in the pipeline after earlier keys; through the real server: pasted after assembly, `result` without a path, `too_large`, `unsupported_type`, `window_not_found`, nothing saved; own image write not echoed; web `pickPasteKind`, field image paste vs text paste, desktop ⌘V with an image, with text, and without a paste event, HEIC → PNG conversion call, the too-large toast, `image.paste` framing.
+
+## 42. Allow selected nmesh devices (user decision D69, Issue #72; amends D2, D32)
+
+### D69. Devices reaching the Mac through `nmesh serve` can be allowed one by one
+
+- **Why (user request):** the owner also reaches the Mac over nmesh, a mesh VPN whose `nmesh serve` reverse proxy terminates HTTPS on the mesh, answers 403 to non-members itself, and forwards members to a local port. It drops client-sent `Nmesh-*`, `Forwarded`, and `X-Forwarded-*` headers and sets `Nmesh-Peer-Pubkey` (the device's Nostr pubkey, 64 lowercase hex: the identity), `Nmesh-Peer-Npub`, `Nmesh-Peer-Name` (roster name, percent-encoded UTF-8, `+` is a plus; display only), `Nmesh-Peer-Ip`, `Nmesh-Network`, and `X-Forwarded-*`.
+- **Two listeners, both on `127.0.0.1` only.** The Tailscale port (Settings port, unchanged) and an **nmesh port** (Settings, default **8781**). `nmesh serve` forwards to `http://127.0.0.1:8781`. Each listener trusts only its own proxy's headers:
+  - Tailscale port: exactly D32; every `Nmesh-*` header is ignored.
+  - nmesh port: `Tailscale-User-Login` is ignored; allowed when `Nmesh-Peer-Pubkey` is exactly 64 lowercase hex digits and in the allowed nmesh devices list.
+- **Threat this split closes:** `tailscale serve` strips and sets only `Tailscale-*` headers and passes others through, so on a shared port another tailnet user (or a tagged device) could send a forged `Nmesh-Peer-Pubkey` of an allowed device (pubkeys are public). The listener a request arrived on is passed into the one decision function (`AccessDecision.decide`, used by `SessionHub.admit` for HTTP and `/ws`), not inferred from headers.
+- **Residual risk (as D32's threat note):** a local process on the Mac can connect to either port and forge either header. Out of scope for the same reason.
+- **Waiting for approval.** A valid pubkey that is not allowed is remembered in memory (pubkey, decoded name, network id, last seen; at most 8, the least recently seen goes). HTTP gets 403 with "Not allowed" and "Waiting for approval on the Mac (device: <name>)"; `/ws` closes with 4001 and reason `pending:<name>` (≤ 123 bytes), and the page's Not allowed screen adds that line. A missing or malformed pubkey is rejected without a waiting entry.
+- **Mac UI.** The menu shows "nmesh: N device(s) waiting" while any wait; it opens Settings. Settings → **nmesh devices**: the nmesh port, the waiting list (name, short npub, **Allow** / **Ignore**), and the allowed list (name, short npub, **Remove**). Ignore drops the entry; the device's next request adds it again. The allowed list (pubkey and the last name it sent) is kept in UserDefaults (`nmeshAllowedDevices`); no Keychain.
+- **Logs.** Reasons only; a pubkey appears as its first 8 hex digits; names and logins are not logged.
+- **Unchanged:** D32 on the Tailscale port, single client, everything after `hello`. Video still goes peer to peer over WebRTC (D20); whether ICE finds a path over the mesh is not covered by this decision.
+
+### D69 acceptance criteria
+1. *iPhone over nmesh:* run `nmesh serve` to `http://127.0.0.1:8781` on the Mac and open `https://<mac>.<domain>/` on an iPhone in the mesh: the page shows "Not allowed" (HTTP 403 text with "Waiting for approval on the Mac (device: <name>)"). The Mac menu shows "nmesh: 1 device waiting"; clicking it opens Settings with the device under waiting. **Allow** → reload on the iPhone: the window list opens. **Remove** → the next request is rejected again and the device waits again. **Ignore** removes it from the waiting list until its next request.
+2. The allowed list survives a relaunch of the app.
+3. *Tailscale unchanged:* the owner's iPhone over `tailscale serve` works as before; another tailnet user still gets "Not allowed", also when sending a forged `Nmesh-Peer-Pubkey` of an allowed device.
+4. `lsof -iTCP -sTCP:LISTEN` shows both ports on `127.0.0.1` only.
+5. *Unit:* `NmeshAccessTests` (decision matrix per listener: Tailscale ok, nmesh allowed, nmesh pending, invalid hex, both missing; name percent-decoding; npub; waiting texts and close reason; pending cap; allow/remove persistence with a UserDefaults suite; both listeners bind 127.0.0.1), `NmeshServerTests` (through the real server: HTTP and `/ws` on the nmesh listener, pending then allowed; a forged `Nmesh-Peer-Pubkey` on the Tailscale listener rejected); `tests/web/access.test.mjs` (waiting line from the close reason).
