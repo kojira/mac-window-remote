@@ -5,8 +5,12 @@ import HummingbirdWebSocket
 import Logging
 
 /// Hummingbird app: static web client + `/ws` (DESIGN.md D2). Binds to 127.0.0.1 only.
-/// Every request must carry the Mac owner's Tailscale login (D32).
+/// Every request must pass the access check of its listener: the Mac owner's Tailscale login
+/// (D32) or an allowed nmesh device (D69). The app runs one application per listener.
 enum Server {
+    /// Every listener binds here: only local reverse proxies can reach the app (D2, D69).
+    static let bindHost = "127.0.0.1"
+
     /// Largest client message (and frame) accepted: 1 MiB of clipboard text plus its framing
     /// and header. Images arrive in 256 KiB chunks, so they fit too (D36).
     static let maxMessageSize = BinaryClientMessage.maxClipboardBytes + 64 * 1024
@@ -16,12 +20,12 @@ enum Server {
         return Bundle.main.resourceURL?.appendingPathComponent("web").path
     }
 
-    static func makeApplication(port: Int, webRoot: String?, hub: SessionHub) -> some ApplicationProtocol {
+    static func makeApplication(port: Int, listener: AccessListener = .tailscale, webRoot: String?, hub: SessionHub) -> some ApplicationProtocol {
         var logger = Logging.Logger(label: "mac-window-remote.http")
         logger.logLevel = .warning
 
         let router = Router(context: BasicWebSocketRequestContext.self)
-        router.middlewares.add(TailscaleIdentityMiddleware(hub: hub))
+        router.middlewares.add(AccessMiddleware(hub: hub, listener: listener))
         if let webRoot {
             router.middlewares.add(
                 FileMiddleware(webRoot, cacheControl: .init([(MediaType(type: .any), [.noCache])]), searchForIndexHtml: true, logger: logger))
@@ -49,8 +53,8 @@ enum Server {
         router.ws("/ws") { _, _ in
             .upgrade([:])
         } onUpgrade: { inbound, outbound, context in
-            let login = context.request.headers[HTTPField.Name(TailscaleIdentity.loginHeader)!]
-            await hub.handle(inbound: inbound, outbound: outbound, login: login)
+            await hub.handle(inbound: inbound, outbound: outbound, listener: listener,
+                             headers: AccessHeaders(context.request.headers))
         }
 
         return Application(
@@ -60,7 +64,7 @@ enum Server {
                 configuration: .init(ws: .init(
                     maxFrameSize: maxMessageSize,
                     autoPing: .enabled(timePeriod: .seconds(10))))),
-            configuration: .init(address: .hostname("127.0.0.1", port: port), serverName: nil),
+            configuration: .init(address: .hostname(bindHost, port: port), serverName: nil),
             logger: logger)
     }
 }
@@ -110,23 +114,34 @@ private final class WriterBox: @unchecked Sendable {
     func finish() async throws { try await writer.finish(nil) }
 }
 
-/// 403 for HTTP requests that are not from the Mac owner (D32). `/ws` is let through: its
-/// handler checks the same header and closes with 4001, which the phone can show, whereas a
+/// 403 for HTTP requests that do not pass the access check (D32, D69). `/ws` is let through:
+/// its handler runs the same check and closes with 4001, which the phone can show, whereas a
 /// refused upgrade reaches the page only as an unexplained error.
-struct TailscaleIdentityMiddleware<Context: RequestContext>: RouterMiddleware {
+struct AccessMiddleware<Context: RequestContext>: RouterMiddleware {
     let hub: SessionHub
+    let listener: AccessListener
 
     func handle(_ request: Request, context: Context, next: (Request, Context) async throws -> Response) async throws -> Response {
         if request.uri.path == "/ws" { return try await next(request, context) }
-        let login = request.headers[HTTPField.Name(TailscaleIdentity.loginHeader)!]
-        let decision = await hub.admit(login: login)
+        let decision = await hub.admit(listener: listener, headers: AccessHeaders(request.headers))
         guard decision == .allowed else {
-            log.notice("http request not allowed reason=\(String(describing: decision), privacy: .public)")
+            log.notice("http request not allowed reason=\(decision.logReason, privacy: .public)")
             return Response(
                 status: .forbidden,
                 headers: [.contentType: "text/plain; charset=utf-8"],
-                body: .init(byteBuffer: ByteBuffer(string: TailscaleIdentity.notAllowedMessage + "\n")))
+                body: .init(byteBuffer: ByteBuffer(string: decision.notAllowedText)))
         }
         return try await next(request, context)
+    }
+}
+
+extension AccessHeaders {
+    /// All four headers as sent; `AccessDecision` reads only the ones its listener trusts.
+    init(_ fields: HTTPFields) {
+        func value(_ name: String) -> String? { HTTPField.Name(name).flatMap { fields[$0] } }
+        self.init(tailscaleLogin: value(TailscaleIdentity.loginHeader),
+                  nmeshPubkey: value(Self.nmeshPubkeyHeader),
+                  nmeshName: value(Self.nmeshNameHeader),
+                  nmeshNetwork: value(Self.nmeshNetworkHeader))
     }
 }
