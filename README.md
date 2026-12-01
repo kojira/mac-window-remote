@@ -100,6 +100,16 @@ Turn Tailscale on on both the Mac and the iPhone. No port forwarding and no STUN
 
 The server listens on `127.0.0.1` only. It is reachable from the tailnet only through `tailscale serve`, and every request must come from the Tailscale login that owns this Mac: `tailscale serve` sends it in the `Tailscale-User-Login` header, and the app reads the owner from `tailscale status --json`. Other tailnet users, tagged devices, and direct local requests get "Not allowed: sign in to Tailscale as the Mac owner". To allow a different login, set it in Settings → **Allowed Tailscale login**.
 
+### Use over nmesh
+
+The Mac can also be reached through [nmesh](https://github.com/kojira/nmesh)'s `nmesh serve`, on a second local port (default 8781, Settings → **nmesh devices**):
+
+1. On the Mac, run `nmesh serve` with the target `http://127.0.0.1:8781`.
+2. On the device in the same mesh, open `https://<mac>.<domain>/`. The page says "Not allowed" and "Waiting for approval on the Mac".
+3. On the Mac, the menu bar shows "nmesh: 1 device waiting". Open it and click **Allow** next to the device. Reload the page on the device.
+
+Only the devices you allowed get in; **Remove** takes a device off the list. The nmesh port trusts only nmesh's headers and the Tailscale port only Tailscale's, and both listen on `127.0.0.1` only.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
