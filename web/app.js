@@ -5,6 +5,7 @@ import { TextInput } from './input.js';
 import { DesktopKeyboard } from './desktop.js';
 import { SlotBar } from './slotbar.js';
 import { decodeViewSwitched } from './slots.js';
+import { showWaiting } from './access.js';
 import { ModifierState } from './modifiers.js';
 import { KeyPanel } from './keypanel.js';
 import { MenuSheet, decodeMenu } from './appmenu.js';
@@ -49,11 +50,13 @@ const VIDEO_FAILED = 'Could not connect video over the tailnet. Check that Tails
 
 // ---------- access (D32) ----------
 
-// The Mac admits only its owner's Tailscale login; it closes other connections with 4001.
+// The Mac admits only its owner's Tailscale login or an nmesh device it allowed (D69); it
+// closes other connections with 4001.
 let denied = false;
 
-function showDenied() {
+function showDenied(reason) {
   denied = true;
+  showWaiting($('denied-waiting'), reason);
   closeSocket();
   show('denied');
 }
@@ -577,7 +580,7 @@ function connect() {
     viewer.endInput();
     abandonUploads();
     clearAppOpening();
-    onClosed(ev.code);
+    onClosed(ev.code, ev.reason);
   };
 }
 
@@ -613,9 +616,9 @@ function armDeadTimer() {
   }, DEAD_AFTER_MS);
 }
 
-function onClosed(code) {
+function onClosed(code, reason) {
   if (code === 4001) {
-    showDenied();
+    showDenied(reason);
     return;
   }
   if (code === 4002) {

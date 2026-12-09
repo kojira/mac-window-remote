@@ -155,9 +155,81 @@ struct SettingsView: View {
                     }
                 }
             if let loginError { Text(loginError).font(.caption).foregroundStyle(.red) }
+            Divider()
+            NmeshDevicesSection(state: state)
         }
         .padding(20)
         .frame(width: 460)
+    }
+}
+
+/// Devices reaching the app through `nmesh serve` (D69): the nmesh port, the allowed devices,
+/// and the devices waiting for approval.
+struct NmeshDevicesSection: View {
+    @ObservedObject var state: AppState
+    @State private var portText = String(AppSettings.nmeshPort)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("nmesh devices").bold()
+            HStack {
+                TextField("nmesh port", text: $portText)
+                    .frame(width: 160)
+                Button("Apply") {
+                    guard let p = Int(portText), (1024...65535).contains(p), p != AppSettings.port else {
+                        portText = String(AppSettings.nmeshPort)
+                        return
+                    }
+                    if p != AppSettings.nmeshPort {
+                        AppSettings.nmeshPort = p
+                        state.startServer()
+                    }
+                }
+            }
+            Text("Point `nmesh serve` at \(AppSettings.nmeshServeTarget) (127.0.0.1 only). Devices on this port are identified by nmesh; the Tailscale port ignores nmesh headers.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !state.nmeshPending.isEmpty {
+                Text("Waiting for approval").font(.callout)
+                ForEach(state.nmeshPending, id: \.peer.pubkey) { item in
+                    HStack {
+                        NmeshDeviceLabel(name: item.peer.name, pubkey: item.peer.pubkey)
+                        Spacer()
+                        Button("Allow") { state.nmeshDevices.allow(item.peer.pubkey) }
+                        Button("Ignore") { state.nmeshDevices.ignore(item.peer.pubkey) }
+                    }
+                }
+            }
+            Text("Allowed").font(.callout)
+            if state.nmeshAllowed.isEmpty {
+                Text("None. Open the page on the device, then allow it here.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(state.nmeshAllowed, id: \.pubkey) { device in
+                HStack {
+                    NmeshDeviceLabel(name: device.name, pubkey: device.pubkey)
+                    Spacer()
+                    Button("Remove") { state.nmeshDevices.remove(device.pubkey) }
+                }
+            }
+        }
+    }
+}
+
+struct NmeshDeviceLabel: View {
+    let name: String
+    let pubkey: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(name)
+            Text(NmeshPeer.shortNpub(pubkey))
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
     }
 }
 

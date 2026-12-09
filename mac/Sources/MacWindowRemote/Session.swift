@@ -121,11 +121,13 @@ enum ConnectionStatus: Equatable, Sendable {
     case viewing(app: String, title: String)
 }
 
-/// Owns the single active client and the Tailscale identity check that admits it (D32).
+/// Owns the single active client and the access check that admits it (D32, D69).
 actor SessionHub {
     private var active: Session?
     let backend: any SessionBackend
     let owner: OwnerLogin
+    /// Allowed and waiting nmesh devices (D69).
+    let nmeshDevices: NmeshDevices
     let uploads: UploadStore
     /// The largest file a session accepts (D42, D58); tests use a small one.
     let maxFileBytes: Int
@@ -136,10 +138,11 @@ actor SessionHub {
     private var downloads = DownloadTokenStore()
     private let onStatus: @Sendable (ConnectionStatus) -> Void
 
-    init(owner: OwnerLogin, backend: any SessionBackend, uploads: UploadStore = .standard,
+    init(owner: OwnerLogin, nmeshDevices: NmeshDevices = NmeshDevices(defaults: nil), backend: any SessionBackend, uploads: UploadStore = .standard,
          pasteboard: (any MacPasteboard)? = nil, maxFileBytes: Int = FileUploadReceiver.maxFileBytes,
          onStatus: @escaping @Sendable (ConnectionStatus) -> Void = { _ in }) {
         self.owner = owner
+        self.nmeshDevices = nmeshDevices
         self.maxFileBytes = maxFileBytes
         self.backend = backend
         self.uploads = uploads
@@ -147,13 +150,27 @@ actor SessionHub {
         self.onStatus = onStatus
     }
 
-    /// The identity check for one request (D32). The header value is never logged. A request
-    /// rejected as another user or unknown owner makes `OwnerLogin` ask the CLI again (rate
-    /// limited), so a wrong or missing answer from boot is corrected by the owner's next request.
-    func admit(login: String?) async -> TailscaleIdentity.Decision {
-        let decision = TailscaleIdentity.check(header: login, owner: await owner.current())
-        guard decision == .otherUser || decision == .ownerUnknown else { return decision }
-        return TailscaleIdentity.check(header: login, owner: await owner.recheck())
+    /// The access check for one request (D32, D69), the same for HTTP and `/ws`. Header values
+    /// are never logged. On the Tailscale listener, a request rejected as another user or unknown
+    /// owner makes `OwnerLogin` ask the CLI again (rate limited), so a wrong or missing answer
+    /// from boot is corrected by the owner's next request. On the nmesh listener, a device that
+    /// is not allowed is remembered as waiting for approval.
+    func admit(listener: AccessListener, headers: AccessHeaders) async -> AccessDecision {
+        let nmesh = nmeshDevices
+        let decide = { (owner: String?) in
+            AccessDecision.decide(listener: listener, headers: headers, owner: owner, nmeshAllowed: nmesh.isAllowed)
+        }
+        var decision = decide(listener == .tailscale ? await owner.current() : nil)
+        if case .tailscale(let check) = decision, check == .otherUser || check == .ownerUnknown {
+            decision = decide(await owner.recheck())
+        }
+        switch decision {
+        case .nmeshPending(let peer): nmesh.recordPending(peer)
+        case .allowed where listener == .nmesh:
+            if let peer = NmeshPeer(headers: headers) { nmesh.seen(peer) }
+        default: break
+        }
+        return decision
     }
 
     /// Makes `session` the active client, closing the previous one with 4002.
@@ -192,13 +209,14 @@ actor SessionHub {
 
     // MARK: WebSocket handler
 
-    /// `login` is the `Tailscale-User-Login` header of the upgrade request. A rejected client
-    /// is closed with 4001 after the upgrade, so the phone can show why (D32).
-    func handle(inbound: WebSocketInboundStream, outbound: WebSocketOutboundWriter, login: String?) async {
-        let decision = await admit(login: login)
+    /// `headers` are the identity headers of the upgrade request on `listener`. A rejected
+    /// client is closed with 4001 after the upgrade, so the phone can show why (D32, D69).
+    func handle(inbound: WebSocketInboundStream, outbound: WebSocketOutboundWriter,
+                listener: AccessListener, headers: AccessHeaders) async {
+        let decision = await admit(listener: listener, headers: headers)
         guard decision == .allowed else {
-            log.notice("connection not allowed reason=\(String(describing: decision), privacy: .public)")
-            try? await outbound.close(.unknown(CloseCode.notAllowed), reason: "not_allowed")
+            log.notice("connection not allowed reason=\(decision.logReason, privacy: .public)")
+            try? await outbound.close(.unknown(CloseCode.notAllowed), reason: decision.closeReason)
             return
         }
         var iterator = inbound.messages(maxSize: Server.maxMessageSize).makeAsyncIterator()

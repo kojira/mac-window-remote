@@ -34,6 +34,9 @@ final class AppState: ObservableObject {
     @Published private(set) var serverError: String?
     /// The login allowed to connect (D32), for the menu; nil while unknown.
     @Published private(set) var allowedLogin: String?
+    /// Allowed and waiting nmesh devices (D69), for the menu and Settings.
+    @Published private(set) var nmeshAllowed: [NmeshDevices.Allowed] = []
+    @Published private(set) var nmeshPending: [NmeshDevices.Pending] = []
     /// Set once the user asked for Screen Recording in this run; a grant applies only after relaunch.
     @Published var screenRecordingRequested = false
 
@@ -64,10 +67,14 @@ final class AppState: ObservableObject {
         Task { @MainActor in AppState.shared.refreshAllowedLogin() }
     })
 
+    let nmeshDevices = NmeshDevices.standard
+
     func launch() {
         RTCHost.initialize()
         let backend = MacBackend(rtc: RTCHost(), onViewing: { _ in })
-        hub = SessionHub(owner: owner, backend: backend, pasteboard: SystemPasteboard.shared, onStatus: { status in
+        nmeshDevices.onChange { Task { @MainActor in AppState.shared.refreshNmeshDevices() } }
+        refreshNmeshDevices()
+        hub = SessionHub(owner: owner, nmeshDevices: nmeshDevices, backend: backend, pasteboard: SystemPasteboard.shared, onStatus: { status in
             Task { @MainActor in AppState.shared.connectionChanged(status) }
         })
         startServer()
@@ -122,21 +129,34 @@ final class AppState: ObservableObject {
         }
     }
 
+    func refreshNmeshDevices() {
+        nmeshAllowed = nmeshDevices.allowed
+        nmeshPending = nmeshDevices.pending
+    }
+
+    /// Runs one server per listener (D69): the Tailscale port and the nmesh port, both on
+    /// 127.0.0.1. One failing does not stop the other.
     func startServer() {
         guard let hub else { return }
         serverTask?.cancel()
         let previous = serverTask
-        let port = AppSettings.port
+        let ports = AccessListener.allCases.map { ($0, AppSettings.port(for: $0)) }
         serverError = nil
         serverTask = Task.detached {
             await previous?.value
-            let app = Server.makeApplication(port: port, webRoot: Server.webRoot(), hub: hub)
-            do {
-                try await app.run()
-            } catch {
-                log.error("server failed on port \(port, privacy: .public): \(String(describing: error), privacy: .public)")
-                await MainActor.run {
-                    AppState.shared.serverError = "Server not running (port \(port) in use?)"
+            await withTaskGroup(of: Void.self) { group in
+                for (listener, port) in ports {
+                    group.addTask {
+                        let app = Server.makeApplication(port: port, listener: listener, webRoot: Server.webRoot(), hub: hub)
+                        do {
+                            try await app.run()
+                        } catch {
+                            log.error("server failed on port \(port, privacy: .public): \(String(describing: error), privacy: .public)")
+                            await MainActor.run {
+                                AppState.shared.serverError = "Server not running (port \(port) in use?)"
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -168,6 +188,10 @@ struct MenuContent: View {
     var body: some View {
         Text(state.statusLine)
         Text(state.allowedLogin.map { "Allowed: \($0)" } ?? "Allowed: unknown (sign in to Tailscale)")
+        if !state.nmeshPending.isEmpty {
+            let n = state.nmeshPending.count
+            Button("nmesh: \(n) device\(n == 1 ? "" : "s") waiting") { state.showSettings() }
+        }
         Divider()
         Button("Setup & Permissions…") { state.showSetup() }
         Button("Settings…") { state.showSettings() }
