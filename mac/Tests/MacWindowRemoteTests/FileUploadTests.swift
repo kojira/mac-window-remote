@@ -199,7 +199,7 @@ import Testing
         let app = Server.makeApplication(port: 0, webRoot: nil, hub: hub)
         let body = Data(repeating: 5, count: 300_000)
         let chunk = BinaryClientMessage.maxChunkBytes
-        func header(_ id: String, _ size: Int, _ offset: Int, extra: String = "") -> String {
+        @Sendable func header(_ id: String, _ size: Int, _ offset: Int, extra: String = "") -> String {
             #"{"t":"files.put","id":"\#(id)","size":\#(size),"offset":\#(offset)\#(extra)}"#
         }
         let first = #","name":"notes.txt","dest":"\#(dest.path)""#

@@ -35,6 +35,35 @@ import Testing
         #expect(TailscaleIdentity.ownerLogin(fromStatusJSON: Data("not json".utf8)) == nil)
     }
 
+    /// Failure reasons for the log, and output around the JSON.
+    @Test func statusAnswerReasons() {
+        typealias Answer = TailscaleIdentity.StatusAnswer
+        let running = #"{"BackendState":"Running","Self":{"UserID":7},"User":{"7":{"LoginName":"owner@example.com"}}}"#
+        // A warning line before the JSON is skipped.
+        let warned = "Warning: client version mismatch\n" + running
+        #expect(TailscaleIdentity.statusAnswer(fromStatusJSON: Data(warned.utf8)) == Answer.owner("owner@example.com"))
+        // What the Mac app's binary prints when it starts in GUI mode instead of as the CLI.
+        let gui = "The Tailscale GUI failed to start: Cannot run Tailscale GUI. Another instance is already running.\n"
+        #expect(TailscaleIdentity.statusAnswer(fromStatusJSON: Data(gui.utf8)) == Answer.notJSON)
+        #expect(TailscaleIdentity.statusAnswer(fromStatusJSON: Data()) == Answer.notJSON)
+        // Cut off mid-way.
+        let truncated = String(running.prefix(30))
+        #expect(TailscaleIdentity.statusAnswer(fromStatusJSON: Data(truncated.utf8)) == Answer.badJSON)
+        // Starting: no Self user yet.
+        let starting = #"{"BackendState":"Starting","Self":{"ID":""},"User":{}}"#
+        #expect(TailscaleIdentity.statusAnswer(fromStatusJSON: Data(starting.utf8)) == Answer.noOwner(backendState: "Starting"))
+        let noState = #"{"Self":{"UserID":7},"User":{}}"#
+        #expect(TailscaleIdentity.statusAnswer(fromStatusJSON: Data(noState.utf8)) == Answer.noOwner(backendState: "unknown"))
+    }
+
+    /// The CLI must run in CLI mode even when the app was started without a terminal-like
+    /// environment (login item).
+    @Test func cliEnvironmentForcesCLIMode() {
+        let env = TailscaleIdentity.cliEnvironment(["HOME": "/tmp/home"])
+        #expect(env["TAILSCALE_BE_CLI"] == "1")
+        #expect(env["HOME"] == "/tmp/home")
+    }
+
     @Test func overrideWinsOverTheCLI() async {
         let owner = OwnerLogin(override: { " manual@example.com " }, query: { "cli@example.com" })
         #expect(await owner.current() == "manual@example.com")

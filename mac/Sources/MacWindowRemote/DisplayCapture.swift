@@ -1,6 +1,6 @@
 import AppKit
 import CoreMedia
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 
 /// Display mode (D56): lists connected displays and captures one whole display into the same
 /// WebRTC capturer as a window capture (D21).

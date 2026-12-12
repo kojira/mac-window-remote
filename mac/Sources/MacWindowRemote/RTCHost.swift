@@ -123,6 +123,17 @@ final class RTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate
     /// Applies the phone's offer, sends the shared track on its video transceiver, and returns
     /// the answer SDP (D22 step 3). A later offer on the same peer is a renegotiation, such as
     /// an ICE restart.
+    /// Calls `setCodecPreferences:error:`. Swift imports it and the deprecated non-throwing
+    /// variant under one name and always picks the latter, so the call goes through a protocol
+    /// that declares only the throwing method. A failure is logged and the default codecs
+    /// stay, as with the deprecated variant.
+    private static func setCodecPreferences(_ transceiver: RTCRtpTransceiver, _ codecs: [RTCRtpCodecCapability]) {
+        let setter = unsafeBitCast(transceiver, to: CodecPreferencesSetter.self)
+        do { try setter.setCodecPreferences(codecs) } catch {
+            log.error("codec preferences not applied: \(String(describing: error), privacy: .public)")
+        }
+    }
+
     func answer(offer sdp: String) async throws -> String {
         try await setRemote(RTCSessionDescription(type: .offer, sdp: sdp))
         guard let transceiver = connection.transceivers.first(where: { $0.mediaType == .video }) else {
@@ -133,9 +144,7 @@ final class RTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate
             transceiver.setDirection(.sendOnly, error: &error)
             if let error { throw error }
             transceiver.sender.track = host.track
-            // Swift imports `setCodecPreferences:error:` and the deprecated non-throwing variant
-            // under one name and picks the latter; the answer's codec list shows the effect.
-            transceiver.setCodecPreferences(host.h264Capabilities)
+            Self.setCodecPreferences(transceiver, host.h264Capabilities)
         }
         // D39: the phone's audio transceiver gets the tap's track (older pages have none).
         // D57: sendrecv, so a page that offers sendrecv can send its microphone back; a recvonly
@@ -361,4 +370,9 @@ final class RTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate
         @unknown default: return "unknown"
         }
     }
+}
+
+/// `-[RTCRtpTransceiver setCodecPreferences:error:]` without the deprecated overload.
+@objc private protocol CodecPreferencesSetter {
+    func setCodecPreferences(_ codecs: [RTCRtpCodecCapability]?) throws
 }

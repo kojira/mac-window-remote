@@ -1241,6 +1241,12 @@ channels. The interim WebSocket input and the JPEG frames of step 1 are gone.
     running, or logged out) the CLI is asked again at most every 30 s, and **every request
     is rejected**. *(Amended below for #56: re-query after a rejection, 5 s retry, 60 s
     refresh.)*
+  - The app bundle's binary acts as the CLI only in a terminal-like environment (`TERM`,
+    `SHLVL`) or with `TAILSCALE_BE_CLI` set. An app started as a login item has neither;
+    there the binary tries to start a second GUI, prints "The Tailscale GUI failed to
+    start" and exits 0. So the CLI always runs with `TAILSCALE_BE_CLI=1`. Text before the
+    first `{` is skipped, and a failed lookup logs why (not JSON, parse error, or the
+    backend state), never the login.
   - No header (direct local access, or a tagged device, which has no user login) or
     another login is rejected: HTTP **403** with the text "Not allowed: sign in to
     Tailscale as the Mac owner"; `/ws` is upgraded and then closed with **4001**
