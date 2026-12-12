@@ -33,17 +33,48 @@ enum TailscaleIdentity {
         return t
     }
 
-    /// The signed-in user of this Mac from `tailscale status --json`: `Self.UserID` looked up
-    /// in `User`.
-    static func ownerLogin(fromStatusJSON data: Data) -> String? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let me = root["Self"] as? [String: Any],
-              let userID = me["UserID"] as? NSNumber,
+    /// What one `tailscale status --json` output says about the owner. The failure cases
+    /// carry no login, so they can be logged publicly.
+    enum StatusAnswer: Equatable {
+        case owner(String)
+        /// No `{` in the output: the binary printed something else, such as the Mac app's
+        /// "The Tailscale GUI failed to start" when it ran in GUI mode.
+        case notJSON
+        case badJSON
+        /// Valid status without a signed-in user, e.g. `NeedsLogin` or `Starting`.
+        case noOwner(backendState: String)
+    }
+
+    /// The signed-in user of this Mac: `Self.UserID` looked up in `User`. Text before the
+    /// first `{` (a warning line) is skipped.
+    static func statusAnswer(fromStatusJSON data: Data) -> StatusAnswer {
+        guard let start = data.firstIndex(of: UInt8(ascii: "{")) else { return .notJSON }
+        guard let root = try? JSONSerialization.jsonObject(with: data[start...]) as? [String: Any] else {
+            return .badJSON
+        }
+        let state = root["BackendState"] as? String ?? "unknown"
+        guard let me = root["Self"] as? [String: Any],
+              let userID = me["UserID"] as? NSNumber, userID.int64Value != 0,
               let users = root["User"] as? [String: Any],
               let user = users[userID.stringValue] as? [String: Any],
               let login = user["LoginName"] as? String, !login.isEmpty
-        else { return nil }
-        return login
+        else { return .noOwner(backendState: state) }
+        return .owner(login)
+    }
+
+    static func ownerLogin(fromStatusJSON data: Data) -> String? {
+        if case .owner(let login) = statusAnswer(fromStatusJSON: data) { return login }
+        return nil
+    }
+
+    /// Environment for the CLI. The Mac app's binary runs as the CLI only when it sees a
+    /// terminal-like environment (`TERM`, `SHLVL`) or `TAILSCALE_BE_CLI`; started from a login
+    /// item the app has none of these, and the binary instead tries to start the GUI, prints
+    /// an error to stdout and exits 0.
+    static func cliEnvironment(_ base: [String: String]) -> [String: String] {
+        var env = base
+        env["TAILSCALE_BE_CLI"] = "1"
+        return env
     }
 
     /// The Tailscale CLI: the Mac app bundle first (App Store and standalone builds), then
@@ -76,6 +107,7 @@ enum TailscaleIdentity {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cli)
         process.arguments = ["status", "--json"]
+        process.environment = cliEnvironment(ProcessInfo.processInfo.environment)
         let out = Pipe()
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
@@ -106,11 +138,20 @@ enum TailscaleIdentity {
         }
         // A child of the CLI may still hold the pipe open; use what arrived by then.
         _ = endOfOutput.wait(timeout: .now() + 1)
-        guard process.terminationStatus == 0, let login = ownerLogin(fromStatusJSON: output.data) else {
-            log.notice("tailscale status gave no owner login")
-            return nil
+        let status = process.terminationStatus
+        switch statusAnswer(fromStatusJSON: output.data) {
+        case .owner(let login) where status == 0:
+            return login
+        case .owner:
+            log.notice("tailscale status gave no owner login: exit=\(status, privacy: .public)")
+        case .notJSON:
+            log.notice("tailscale status gave no owner login: exit=\(status, privacy: .public) output is not JSON (\(output.data.count, privacy: .public) bytes)")
+        case .badJSON:
+            log.notice("tailscale status gave no owner login: exit=\(status, privacy: .public) JSON parse failed (\(output.data.count, privacy: .public) bytes)")
+        case .noOwner(let state):
+            log.notice("tailscale status gave no owner login: exit=\(status, privacy: .public) backend=\(state, privacy: .public)")
         }
-        return login
+        return nil
     }
 }
 

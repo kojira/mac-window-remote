@@ -45,6 +45,8 @@ import WebRTC
         #expect(audio.lowercased().contains("opus/48000"))
         let video = try #require(answer.components(separatedBy: "m=").first { $0.hasPrefix("video") })
         #expect(video.contains("a=sendonly") && video.contains("H264"))
+        // The codec preferences applied: H.264 only.
+        #expect(!video.contains("VP8") && !video.contains("VP9"))
         // A rebuilt tap notifies the ADM on its own thread; this must return, and a chunk while
         // WebRTC is not recording (not connected) is dropped.
         host.audioDevice.inputThreadWillChange()

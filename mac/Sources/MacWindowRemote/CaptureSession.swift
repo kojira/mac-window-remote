@@ -1,6 +1,6 @@
 import CoreMedia
 import Foundation
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 
 /// Captures one window with ScreenCaptureKit and delivers each complete NV12 frame to the
 /// WebRTC capturer (DESIGN.md D4, D21). The app's child windows (floating windows and windows
